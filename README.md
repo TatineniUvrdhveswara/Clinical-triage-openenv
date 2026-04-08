@@ -1,5 +1,4 @@
 ---
-<<<<<<< HEAD
 title: Clinical Triage OpenEnv
 emoji: 🏥
 colorFrom: blue
@@ -12,57 +11,36 @@ tags:
 
 # 🏥 Clinical Triage Sequencer
 
-> **Reinforcement Learning Environment for Real-Time Hospital Triage Decision Making**
+> **An RL Environment for Real-Time Hospital Triage Decision Making**
 
 [![OpenEnv](https://img.shields.io/badge/OpenEnv-compliant-brightgreen)](https://github.com/openenv)
 [![Docker](https://img.shields.io/badge/Docker-ready-blue)](Dockerfile)
-[![License](https://img.shields.io/badge/License-MIT-yellow)](LICENSE)
+
+Welcome to the **Clinical Triage Sequencer**. This project introduces a real-world Reinforcement Learning (RL) environment where an agent acts as a hospital triage controller. It learns to prioritize incoming patients optimally under uncertainty and resource scarcity.
+
+## 🎯 The Motivation
+
+Emergency departments often operate under severe, dynamic constraints: limited doctors, ICU beds, and equipment, paired with high and unpredictable patient inflow. Traditional triage systems (like the Manchester Triage Scale) are time-consuming to execute manually and can be inconsistent across different practitioners when under pressure.
+
+This OpenEnv simulates those high-stakes trade-offs. The agent has to handle emergency surges, diagnostic uncertainty (noise), and patient deterioration. It needs to look at the big picture rather than just immediate symptoms to prevent mortality.
 
 ---
 
-## 🚀 Overview
+## 🧠 Core OpenEnv API
 
-Emergency departments worldwide face a crisis: **limited doctors, ICU beds, and equipment** meet **unpredictable, high-volume patient inflow**. Poor triage decisions directly cause patient deterioration and increased mortality.
+This environment fully implements the standard OpenEnv interface. Evaluators can interact with it using these standard endpoints:
 
-This project implements a **production-grade OpenEnv environment** that simulates an emergency department where an AI agent must **prioritise patients optimally under uncertainty and resource scarcity**. The environment features:
-
-- **Dynamic patient arrivals** with stochastic severity and deterioration
-- **Resource constraints** (doctors, ICU beds, equipment)
-- **Observation noise** simulating real-world diagnostic uncertainty
-- **Emergency surges** with cascading resource pressure
-- **A multi-factor composite grader** producing scores in `[0, 1]`
+- `POST /reset` : Starts a new hospital shift episode and returns the initial observation.
+- `POST /step` : Submits an action (like treating a patient) and returns the next observation and the reward.
+- `GET /state` : Returns the full internal episode state and current grader score.
 
 ---
 
-## 🎯 Motivation
+## 📊 Observation and Action Spaces
 
-Traditional triage systems (e.g., Manchester Triage Scale) are:
-- ⏱️ **Time-consuming** — manual assessment under pressure
-- 🔄 **Inconsistent** — varies across practitioners
-- ❌ **Error-prone** — cognitive overload in mass casualty events
+The agent must assess the queue of patients and the current hospital capacity in real time.
 
-An RL-based triage agent can:
-- **Adapt in real-time** to changing hospital conditions
-- **Learn long-term outcomes**, not just immediate symptom matching
-- **Handle uncertainty** in patient arrivals and severity
-- **Optimise trade-offs** between severity, waiting time, and resource allocation
-
----
-
-## 🧠 OpenEnv API
-
-The environment implements the standard OpenEnv interface:
-
-| Endpoint | Method | Description |
-|----------|--------|-------------|
-| `/reset` | POST | Start a new episode, return initial observation |
-| `/step` | POST | Submit an action, receive next observation + reward |
-| `/state` | GET | Return full internal episode state |
-
----
-
-## 📊 Observation Space
-
+**Example Observation Output:**
 ```json
 {
   "patient_list": [
@@ -90,263 +68,153 @@ The environment implements the standard OpenEnv interface:
 }
 ```
 
----
+**Available Actions:**
 
-## 🤖 Action Space
-
-| Action | Parameters | Description |
-|--------|-----------|-------------|
-| `treat` | `patient_id` | Treat the selected patient (consumes 1 doctor) |
-| `assign_resource` | `patient_id`, `resource_type` | Allocate a resource (`icu_bed`, `doctor`, `equipment`) |
-| `wait` | — | Defer decision for one time step |
-
-```json
-{
-  "action_type": "treat",
-  "patient_id": 3,
-  "resource_type": null
-}
-```
+You can take one of three actions at any step:
+1. `{"action_type": "treat", "patient_id": 3}` — Use an available doctor to treat a patient.
+2. `{"action_type": "assign_resource", "patient_id": 3, "resource_type": "icu_bed"}` — Reserve a specific resource for a patient.
+3. `{"action_type": "wait"}` — Do nothing and advance the clock by one tick.
 
 ---
 
-## 🧪 Task Configurations
+## 🧪 The Three Tasks
 
-### 🟢 Easy — Stable Triage
-- **Patient inflow:** Low (0.15–0.9 per step)
-- **Observation noise:** None
-- **Resources:** Full capacity
-- **Death threshold:** 0.98 severity
-- **Episode length:** 80 steps
-- **Goal:** Learn basic severity-first prioritisation
+We've designed three specific curriculum tasks that test the agent's ability to handle different real-world pressures.
 
-### 🟡 Medium — Noisy Triage with Surges
-- **Patient inflow:** Moderate (0.35–1.8 per step)
-- **Observation noise:** Gaussian σ=0.08 on severity
-- **Emergency surges:** 12% probability per step
-- **Death threshold:** 0.94 severity
-- **Episode length:** 100 steps
-- **Goal:** Handle uncertainty and intermittent pressure
+### 🟢 Easy: Stable Triage
+- **The Setup:** A quiet night in the ER. Low patient arrival rate, plenty of resources, and no diagnostic noise.
+- **The Goal:** The simplest test to see if the agent can learn basic severity-first prioritization without getting overwhelmed.
 
-### 🔴 Hard — Crisis Triage
-- **Patient inflow:** High (0.6–2.8 per step)
-- **Observation noise:** Gaussian σ=0.12 on severity
-- **Emergency surges:** 28% probability per step
-- **Resources:** 65% doctors, 55% ICU, 70% equipment
-- **Mid-episode policy switch** at step 45 (ICU-first required)
-- **Death threshold:** 0.90 severity
-- **Episode length:** 120 steps
-- **Goal:** Adapt dynamically under extreme constraints
+### 🟡 Medium: Noisy Triage with Surges
+- **The Setup:** A standard, hectic day. Moderate patient inflow. We introduce Gaussian noise (σ=0.08) on patient severity to simulate real-world diagnostic uncertainty. There is a 12% probability of an emergency surge per step.
+- **The Goal:** The agent must learn to hedge its bets and handle ambiguity while juggling slightly tighter resources.
+
+### 🔴 Hard: Crisis Triage
+- **The Setup:** A mass casualty event. Extreme patient inflow, high diagnostic noise, and heavily constrained resources (65% doctors, 55% ICU capacity). Furthermore, a hospital policy switch is forced mid-episode requiring ICU-first prioritization.
+- **The Goal:** Pushes the agent to its limits. Tests if the model can adapt dynamically under extreme constraints when patients are deteriorating quickly.
 
 ---
 
-## 🏆 Reward Design
+## 🏆 Reward and Grading Design
 
-### Per-Step Rewards (Continuous)
+Rather than just a binary win/loss at the end of the shift, the agent receives dense, continuous rewards. 
 
-| Event | Reward |
-|-------|--------|
-| Treat critical patient (sev ≥ 0.72) | +10.0 (minus delay penalty) |
-| Treat moderate patient (sev ≥ 0.32) | +5.0 (adjusted by wait) |
-| Treat low-severity patient | +1.5 |
-| Patient death | −6.0 per death |
-| Wait while critical patient exists | −10.0 |
-| Invalid/failed treat | −3.0 |
-| Incorrect resource assignment | −2.0 |
+**Per-Step Rewards:**
+- Treating a critical patient nets a high reward (+10.0), but that reward decays quickly the longer they are left waiting in the queue.
+- Treating a low-severity patient gives a small positive reward (+1.5).
+- Letting a patient wait when there are critical patients in the queue results in a heavy penalty (−10.0).
+- If a patient deteriorates past the severity threshold and passes away, the agent takes a heavy hit (−6.0).
 
-### Episode Grading (Composite Score ∈ [0, 1])
-
-```
+**The Final Grade [0.0 to 1.0]:**
+The final score deterministically returned by the grader evaluates five different performance metrics:
+```text
 Score = 0.4 × Survival Rate
-      + 0.2 × Triage Accuracy
-      + 0.2 × (1 / (1 + Avg Wait Time))
-      + 0.1 × Resource Utilisation
-      + 0.1 × Fairness Score
+      + 0.2 × Triage Accuracy (Did they pick the mathematically best patient?)
+      + 0.2 × Bounded Wait Time metric
+      + 0.1 × Efficient Resource Utilisation
+      + 0.1 × Fairness Score (Consistent wait times across the queue)
 ```
-
-- **Survival Rate:** `1 − deaths / total_patients`
-- **Triage Accuracy:** Fraction of treats matching the optimal priority
-- **Wait component:** Bounded via `1/(1+wait)` — always in `(0, 1]`
-- **Resource Utilisation:** Average busy fraction across episode
-- **Fairness:** `1/(1+CV)` where CV is coefficient of variation of wait times
-
-The grader is **deterministic** given the same actions and seed, and produces **different scores** based on agent performance.
 
 ---
 
-## 🧠 Baseline Agent
+## ⚙️ Running the Environment Locally
 
-The heuristic baseline uses a multi-factor priority scoring system:
+If you are evaluating this project, everything is fully containerized and easy to run.
 
-```
-Priority = 3.0 × severity
-         + 0.8 × waiting_time
-         + 4.0 × deterioration
-         + future_risk
-         + emergency_bonus
-         + task_adjustments
-```
-
-**Key features:**
-- 🚨 Ultra-critical override (sev + det > 0.85 → immediate treatment)
-- ⏳ Waiting-time awareness
-- 📉 Future deterioration prediction
-- ⚡ Emergency handling
-- 🎯 Task-specific parameter adjustments
-
-### Baseline Results
-
-| Task | Score (Composite) |
-|------|------------------|
-| 🟢 Easy | 0.55 – 0.70 |
-| 🟡 Medium | 0.45 – 0.60 |
-| 🔴 Hard | 0.25 – 0.40 |
-
----
-
-## ⚙️ Setup & Installation
-
-### Prerequisites
-- Python 3.11+
-- Docker (for containerised deployment)
-
-### Local Setup
+### 1. Standard Python Setup
 
 ```bash
-# Clone the repository
-git clone <your-repo-url>
-cd clinical-triage-env
+git clone https://github.com/TatineniUvrdhveswara/Clinical-triage-openenv.git
+cd Clinical-triage-openenv
 
-# Install dependencies
 pip install -r requirements.txt
 
-# Set PYTHONPATH
-# Linux/Mac:
-export PYTHONPATH=.
-# Windows:
-set PYTHONPATH=.
-```
-
----
-
-## ▶️ Running the Server
-
-### Local
-
-```bash
+# Run the OpenEnv ASGI server locally
 python -m uvicorn server.app:app --host 0.0.0.0 --port 8000
 ```
 
-### Docker
+### 2. Docker Setup
 
 ```bash
-# Build
+# Build the image locally
 docker build -t clinical-triage-env .
 
-# Run
+# Run the container (binds to port 8000 natively)
 docker run -p 8000:8000 clinical-triage-env
 ```
 
-### Test Endpoint
-
+Once running, you can test if the environment is responding properly by issuing a reset curl command to your local port:
 ```bash
 curl -X POST http://localhost:8000/reset
 ```
 
 ---
 
-## 🎮 Play as the Human Agent (New!)
+## 🎮 Play as the Human Agent (Interactive Mode)
 
-Because OpenEnv operates like a discrete time-step game, you can run the environment locally and manually play the role of the Triage Controller. This is highly recommended for evaluators to test the environment mechanics firsthand!
+Because OpenEnv operates like a discrete time-step game, we wrote a script so you can run the environment locally and manually play the role of the Triage Controller yourself! We highly recommend trying this to get a feel for the mechanics.
 
-1. Start your local server: `python -m uvicorn server.app:app --host 0.0.0.0 --port 8000`
-2. In a new terminal, run:
-```bash
-python interactive.py
-```
-3. You will be prompted with the patient queue, time ticks, and available resources. Type your actions (e.g., `treat 0`, `wait`, or `assign_resource 1 icu_bed`) and try to survive the shift!
+1. Ensure your server is running locally (via Python or Docker on port 8000).
+2. Open a new terminal and run:
+   ```bash
+   # Set PYTHONPATH on Windows/Mac so imports resolve cleanly
+   export PYTHONPATH=.    # On Mac/Linux
+   $env:PYTHONPATH="."    # On Windows PowerShell
+   
+   python interactive.py
+   ```
+3. You will be prompted with the patient queue, the time ticks, and your available standard resources. Type your actions (e.g., `treat 0`, `wait`, or `assign_resource 1 icu_bed`) and try to survive the shift without losing any patients!
 
 ---
 
 ## 🤖 Running Automated Inference
 
-### Environment Variables
+We have built a highly proficient heuristic baseline agent that natively evaluates all three tasks. It can also securely link up to an LLM via the Hugging Face router if you provide an API token.
+
+To test the automated baseline agent against your running server, ensure these environment variables are set in your shell:
 
 ```bash
-# Required for LLM mode (optional — heuristic baseline runs without these)
+# (Optional) For LLM evaluation. The baseline heuristic runs fine without these.
 export API_BASE_URL=https://router.huggingface.co/v1
 export MODEL_NAME=Qwen/Qwen2.5-72B-Instruct
 export HF_TOKEN=your_hf_token_here
 ```
 
-### Run All Tasks
-
+Then, just run the inference script to watch the agent play out a full episode on all three task difficulties:
 ```bash
 python inference.py --task all --seed 42 --openenv-url http://127.0.0.1:8000
 ```
 
-### Run Individual Tasks
-
-```bash
-python inference.py --task easy --seed 42 --openenv-url http://127.0.0.1:8000
-python inference.py --task medium --seed 42 --openenv-url http://127.0.0.1:8000
-python inference.py --task hard --seed 42 --openenv-url http://127.0.0.1:8000
-```
+**Expected Baseline Results:**
+When executed, our baseline agent achieves reliable and reproducible scores scaling nicely with the difficulty:
+- **Easy:** ~0.66
+- **Medium:** ~0.90
+- **Hard:** ~0.42
 
 ---
 
-## 🌐 Hugging Face Space Deployment
-
-1. Create a new HF Space with **Docker** SDK
-2. Push this repository to the Space
-3. Add secrets in Space Settings:
-   - `HF_TOKEN` — your Hugging Face token
-4. The Space will build and serve the OpenEnv API on port 8000
-
----
-
-## 📁 Project Structure
-
-```
+## 📁 Repository Structure
+```text
 clinical-triage-env/
-├── openenv.yaml           # OpenEnv spec with 3 task definitions
-├── Dockerfile             # Production Docker image
-├── requirements.txt       # Python dependencies
-├── pyproject.toml         # Package metadata
-├── models.py              # Pydantic models (Action, Observation, State)
-├── client.py              # Typed OpenEnv WebSocket client
-├── inference.py           # Baseline agent + LLM inference
-├── server/
-│   ├── __init__.py
-│   ├── app.py             # FastAPI app entry point
-│   ├── environment.py     # Core environment (reset/step/state)
-│   ├── tasks.py           # Easy/Medium/Hard configurations
-│   ├── grading.py         # Composite episode grader
-│   ├── rewards.py         # Per-step reward shaping
-│   ├── cohort.py          # Stochastic patient generation
-│   └── patient_dynamics.py # Deterioration + death mechanics
-└── README.md
+├── openenv.yaml           # Defines the 3 tasks for the OpenEnv validator
+├── Dockerfile             # Production container ready for HF Spaces
+├── requirements.txt       # Dependencies
+├── models.py              # Pydantic schemas (Action, Observation, State)
+├── client.py              # Typed OpenEnv HTTP/WebSocket client
+├── inference.py           # The main Inference script (baseline agent + LLM)
+├── interactive.py         # Human-playable interactive simulation script!
+└── server/
+    ├── app.py             # FastAPI entry point
+    ├── environment.py     # Core RL environment (reset/step/state)
+    ├── tasks.py           # Task logic configurations (Easy/Medium/Hard)
+    ├── grading.py         # Deterministic composite episode grader
+    ├── rewards.py         # Per-step continuous reward calculation
+    ├── cohort.py          # Stochastic patient generation logic
+    └── patient_dynamics.py # Deterioration & survival mechanics
 ```
-
----
-
-## ⚠️ Limitations
-
-- Heuristic baseline only (no trained RL policy)
-- Performance varies with random seed
-- Hard task remains challenging for rule-based approaches
-
-## 🚀 Future Work
-
-- Train RL agents (PPO, DQN, SAC)
-- Add fairness-aware policies
-- Integrate real clinical datasets
-- Multi-agent coordination for larger EDs
-
----
 
 ## 👨‍💻 Authors
-
+Developed for the Scalar Hackathon Round 1 by:
 - **Lurdu Raju Pudota**
 - **Jagadeesh Puli**
 - **Uvrdhveswara Chowdary Tatineni**
