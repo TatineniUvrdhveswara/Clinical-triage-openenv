@@ -1,4 +1,5 @@
 ---
+<<<<<<< HEAD
 title: Clinical Triage OpenEnv
 emoji: 🏥
 colorFrom: blue
@@ -233,7 +234,7 @@ set PYTHONPATH=.
 ### Local
 
 ```bash
-python -m uvicorn server.app:app --host 0.0.0.0 --port 7860
+python -m uvicorn server.app:app --host 0.0.0.0 --port 8000
 ```
 
 ### Docker
@@ -243,18 +244,31 @@ python -m uvicorn server.app:app --host 0.0.0.0 --port 7860
 docker build -t clinical-triage-env .
 
 # Run
-docker run -p 7860:7860 clinical-triage-env
+docker run -p 8000:8000 clinical-triage-env
 ```
 
 ### Test Endpoint
 
 ```bash
-curl -X POST http://localhost:7860/reset
+curl -X POST http://localhost:8000/reset
 ```
 
 ---
 
-## 🤖 Running Inference
+## 🎮 Play as the Human Agent (New!)
+
+Because OpenEnv operates like a discrete time-step game, you can run the environment locally and manually play the role of the Triage Controller. This is highly recommended for evaluators to test the environment mechanics firsthand!
+
+1. Start your local server: `python -m uvicorn server.app:app --host 0.0.0.0 --port 8000`
+2. In a new terminal, run:
+```bash
+python interactive.py
+```
+3. You will be prompted with the patient queue, time ticks, and available resources. Type your actions (e.g., `treat 0`, `wait`, or `assign_resource 1 icu_bed`) and try to survive the shift!
+
+---
+
+## 🤖 Running Automated Inference
 
 ### Environment Variables
 
@@ -268,15 +282,15 @@ export HF_TOKEN=your_hf_token_here
 ### Run All Tasks
 
 ```bash
-python inference.py --task all --seed 42 --openenv-url http://127.0.0.1:7860
+python inference.py --task all --seed 42 --openenv-url http://127.0.0.1:8000
 ```
 
 ### Run Individual Tasks
 
 ```bash
-python inference.py --task easy --seed 42 --openenv-url http://127.0.0.1:7860
-python inference.py --task medium --seed 42 --openenv-url http://127.0.0.1:7860
-python inference.py --task hard --seed 42 --openenv-url http://127.0.0.1:7860
+python inference.py --task easy --seed 42 --openenv-url http://127.0.0.1:8000
+python inference.py --task medium --seed 42 --openenv-url http://127.0.0.1:8000
+python inference.py --task hard --seed 42 --openenv-url http://127.0.0.1:8000
 ```
 
 ---
@@ -287,7 +301,7 @@ python inference.py --task hard --seed 42 --openenv-url http://127.0.0.1:7860
 2. Push this repository to the Space
 3. Add secrets in Space Settings:
    - `HF_TOKEN` — your Hugging Face token
-4. The Space will build and serve the OpenEnv API on port 7860
+4. The Space will build and serve the OpenEnv API on port 8000
 
 ---
 

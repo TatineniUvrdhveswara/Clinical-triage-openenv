@@ -393,7 +393,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--openenv-url",
-        default=os.environ.get("OPENENV_BASE_URL", "http://127.0.0.1:7860"),
+        default=os.environ.get("OPENENV_BASE_URL", "http://127.0.0.1:8000"),
         help="OpenEnv server base URL",
     )
     args = parser.parse_args()
