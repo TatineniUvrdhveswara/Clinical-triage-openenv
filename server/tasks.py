@@ -6,6 +6,7 @@ Each task adjusts generation priors, observation noise, capacity, and mid-episod
 
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 from enum import Enum
 

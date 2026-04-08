@@ -1,7 +1,9 @@
 """
 Baseline inference roll-out for Clinical Triage OpenEnv (OpenEnv submission layout).
 
-Runs a greedy severity-first treat policy against a live server via WebSocket client.
+Runs a greedy severity-first treat policy against a live server via the
+typed client.  When HF_TOKEN is available the agent can optionally defer
+to an LLM hosted on the HuggingFace router.
 """
 
 from __future__ import annotations
@@ -18,12 +20,14 @@ from client import ClinicalTriageSequencerClient
 from models import TriageAction
 
 ENV_NAME = "clinical_triage_env"
-MAX_STEPS = 20
-MAX_POSSIBLE_REWARD_PER_STEP = 10.0
 DEFAULT_API_BASE_URL = "https://router.huggingface.co/v1"
 DEFAULT_MODEL_NAME = "Qwen/Qwen2.5-72B-Instruct"
 LLM_MAX_TOKENS = 90
 LLM_TEMPERATURE = 0.0
+
+# Per-task step budgets – mirror server/tasks.py so the agent
+# runs through the full episode and receives the composite grade.
+_TASK_MAX_STEPS = {"easy": 80, "medium": 100, "hard": 120}
 
 
 def _fmt_reward_list(values: List[float]) -> str:
@@ -43,6 +47,10 @@ def _action_str(action: TriageAction) -> str:
 def _env_text(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
+
+# ---------------------------------------------------------------------------
+# LLM helpers
+# ---------------------------------------------------------------------------
 
 def _make_llm_client() -> tuple[Optional[OpenAI], str, bool]:
     """
@@ -151,120 +159,107 @@ def _llm_action(client: OpenAI, model_name: str, observation) -> Optional[Triage
     return _safe_action_from_dict(payload, observation)
 
 
+# ---------------------------------------------------------------------------
+# Heuristic baseline
+# ---------------------------------------------------------------------------
+
 def _baseline_action(observation) -> TriageAction:
-    # --- Edge cases ---
+    """Greedy severity-first heuristic with task-aware adjustments."""
+
     if not observation.patient_list:
         return TriageAction(action_type="wait", patient_id=None, resource_type=None)
 
     if getattr(observation, "available_doctors", 1) == 0:
+        # No doctors available — try assigning ICU bed to the sickest ICU-needer
+        icu_patients = [
+            p for p in observation.patient_list
+            if getattr(p, "needs_ICU", False)
+        ]
+        if icu_patients and getattr(observation, "available_ICU_beds", 0) > 0:
+            chosen = max(icu_patients, key=lambda p: p.severity_score)
+            return TriageAction(
+                action_type="assign_resource",
+                patient_id=chosen.id,
+                resource_type="icu_bed",
+            )
         return TriageAction(action_type="wait", patient_id=None, resource_type=None)
 
-    patients = observation.patient_list
+    patients = list(observation.patient_list)
     task = getattr(observation, "task", "easy")
     emergency = getattr(observation, "emergency_flag", False)
 
     # --------------------------------------------------
-    # EASY TASK IMPROVEMENT (filter low-priority patients)
-    # --------------------------------------------------
-    if task == "easy":
-        filtered = [
-            p for p in patients
-            if p.severity_score > 0.4 or p.waiting_time > 2
-        ]
-        if filtered:
-            patients = filtered
-
-    # --------------------------------------------------
-    # ULTRA-CRITICAL (immediate danger)
+    # ULTRA-CRITICAL (immediate danger: sev + det > 0.85)
     # --------------------------------------------------
     ultra_critical = [
         p for p in patients
-        if p.severity_score + p.deterioration_rate > 0.95
+        if p.severity_score + p.deterioration_rate > 0.85
     ]
     if ultra_critical:
         chosen = max(
             ultra_critical,
-            key=lambda p: p.severity_score + p.deterioration_rate
+            key=lambda p: p.severity_score + p.deterioration_rate + 0.15 * p.waiting_time,
         )
         return TriageAction(action_type="treat", patient_id=chosen.id)
 
     # --------------------------------------------------
-    # CRITICAL
+    # CRITICAL (severity >= 0.65)
     # --------------------------------------------------
-    critical_patients = [
-        p for p in patients
-        if p.severity_score >= 0.7
-    ]
+    critical_patients = [p for p in patients if p.severity_score >= 0.65]
     if critical_patients:
-        chosen = max(critical_patients, key=lambda p: p.severity_score)
-        return TriageAction(action_type="treat", patient_id=chosen.id)
-
-    # --------------------------------------------------
-    # FUTURE CRITICAL
-    # --------------------------------------------------
-    future_critical = [
-        p for p in patients
-        if p.severity_score + p.deterioration_rate >= 0.85
-    ]
-    if future_critical:
         chosen = max(
-            future_critical,
-            key=lambda p: p.severity_score + p.deterioration_rate
+            critical_patients,
+            key=lambda p: p.severity_score + 0.2 * p.waiting_time + 0.5 * p.deterioration_rate,
         )
         return TriageAction(action_type="treat", patient_id=chosen.id)
 
     # --------------------------------------------------
-    # PRIORITY FUNCTION
+    # PRIORITY FUNCTION for remaining patients
     # --------------------------------------------------
     def priority_score(patient):
         severity = patient.severity_score
         waiting = patient.waiting_time
         deterioration = patient.deterioration_rate
-        icu_bonus = 3.0 if getattr(patient, "needs_ICU", False) else 0.0
+        icu_bonus = 2.0 if getattr(patient, "needs_ICU", False) else 0.0
         uncertainty = getattr(patient, "uncertainty_level", 0.0)
 
         priority = (
-            2.0 * severity
-            + 0.7 * waiting
-            + 3.0 * deterioration
+            3.0 * severity
+            + 0.8 * waiting
+            + 4.0 * deterioration
             + icu_bonus
         )
 
         # Future risk
-        future_risk = severity + 2.0 * deterioration
+        future_risk = severity + 2.5 * deterioration
         priority += future_risk
 
         # Death risk boost
-        if severity + deterioration > 0.9:
-            priority += 10.0
-
-        # Low priority penalty
-        if severity < 0.3 and waiting < 2:
-            priority -= 5.0
-
-        # Easy-specific refinement
-        if task == "easy" and severity < 0.4:
-            priority -= 3.0
+        if severity + deterioration > 0.8:
+            priority += 8.0
 
         # Task-aware adjustments
-        if task == "medium":
-            priority += 0.5 * uncertainty
+        if task == "easy":
+            if severity < 0.3 and waiting < 2:
+                priority -= 3.0
+        elif task == "medium":
+            priority += 0.8 * uncertainty
         elif task == "hard":
-            priority += 3.0 * (severity + deterioration)
+            priority += 4.0 * (severity + deterioration)
 
         # Emergency boost
         if emergency:
-            priority += 2.0 * severity
+            priority += 3.0 * severity
 
         return priority
 
     chosen = max(patients, key=priority_score)
+    return TriageAction(action_type="treat", patient_id=chosen.id, resource_type=None)
 
-    return TriageAction(
-        action_type="treat",
-        patient_id=chosen.id,
-        resource_type=None
-    )
+
+# ---------------------------------------------------------------------------
+# Episode runner
+# ---------------------------------------------------------------------------
 
 def run_episode(
     *,
@@ -275,16 +270,20 @@ def run_episode(
     """
     Returns (success, steps_taken, score_0_1, reward_history).
 
-    success is True only if the full loop completed without raising.
+    The score is the environment's composite episode_grade from the grader,
+    which is already normalised to [0, 1].  If the grader did not fire
+    (episode ended early) we fall back to a reward-based estimate.
     """
     llm_client, model_name, llm_enabled = _make_llm_client()
 
+    max_steps = _TASK_MAX_STEPS.get(task_name, 80)
+
     print(
-        f"[START] task={task_name} env={ENV_NAME} model={model_name} llm={str(llm_enabled).lower()}",
+        f"[START] task={task_name} env={ENV_NAME} model={model_name} "
+        f"llm={str(llm_enabled).lower()} max_steps={max_steps}",
         flush=True,
     )
 
-    max_possible = MAX_STEPS * MAX_POSSIBLE_REWARD_PER_STEP
     rewards_hist: List[float] = []
     total_reward = 0.0
     steps_taken = 0
@@ -297,7 +296,7 @@ def run_episode(
         if reset_result.reward is not None:
             total_reward += float(reset_result.reward)
 
-        while not done and steps_taken < MAX_STEPS:
+        while not done and steps_taken < max_steps:
             action = None
             if llm_enabled and llm_client is not None:
                 try:
@@ -323,11 +322,26 @@ def run_episode(
                 flush=True,
             )
 
-        raw = total_reward / max_possible if max_possible > 0 else 0.0
-        score = max(0.0, min(1.0, raw))
+        # Retrieve the environment state to get the episode_grade from the grader
+        try:
+            state = env.state()
+            grade = getattr(state, "episode_grade", None)
+            if grade is not None:
+                score = max(0.0, min(1.0, float(grade)))
+            else:
+                # Fallback: normalise total reward
+                max_possible = max_steps * 10.0
+                score = max(0.0, min(1.0, total_reward / max_possible))
+        except Exception:
+            max_possible = max_steps * 10.0
+            score = max(0.0, min(1.0, total_reward / max_possible))
 
     return True, steps_taken, score, rewards_hist
 
+
+# ---------------------------------------------------------------------------
+# Multi-task runner
+# ---------------------------------------------------------------------------
 
 def _run_tasks(tasks: List[str], openenv_url: str, seed: int) -> int:
     rows = []
@@ -343,7 +357,8 @@ def _run_tasks(tasks: List[str], openenv_url: str, seed: int) -> int:
                 openenv_base_url=openenv_url,
                 reset_seed=int(seed + i),
             )
-        except Exception:
+        except Exception as exc:
+            print(f"[ERROR] task={task} exception={exc}", flush=True)
             success = False
         finally:
             print(
@@ -378,7 +393,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--openenv-url",
-        default=os.environ.get("OPENENV_BASE_URL", "http://127.0.0.1:8000"),
+        default=os.environ.get("OPENENV_BASE_URL", "http://127.0.0.1:7860"),
         help="OpenEnv server base URL",
     )
     args = parser.parse_args()
